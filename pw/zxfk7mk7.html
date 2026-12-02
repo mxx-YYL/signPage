@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network at all: this page cannot load or send anything. Everything happens in your browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>vanecrypt password → sealed code (request zxfk7mk7)</title>
+<style>
+  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #1b1f24; }
+  h1 { font-size: 1.25rem; margin-bottom: .25rem; }
+  .muted { color: #57606a; font-size: .9rem; }
+  .box { border: 1px solid #d0d7de; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  label { display: block; font-weight: 600; margin-bottom: .35rem; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: .55rem .6rem; font-size: 1rem; border: 1px solid #8c959f; border-radius: 6px; }
+  button { margin-top: .75rem; padding: .5rem 1rem; font-size: 1rem; border-radius: 6px; border: 1px solid #1f883d; background: #1f883d; color: #fff; cursor: pointer; }
+  button.secondary { background: #f6f8fa; color: #1b1f24; border-color: #d0d7de; }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea { width: 100%; box-sizing: border-box; height: 7.5rem; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; padding: .5rem; border: 1px solid #8c959f; border-radius: 6px; word-break: break-all; }
+  code { font: 13px ui-monospace, Menlo, Consolas, monospace; background: #f6f8fa; padding: .1rem .3rem; border-radius: 4px; }
+  .ok { color: #1a7f37; } .err { color: #cf222e; }
+  ol { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<h1>Seal the vanecrypt password for the Kiro session</h1>
+<p class="muted">Request <code id="rid"></code> · session key fingerprint <code id="fpr"></code> (the chat message shows the same two values. If they differ, don't use this page.)</p>
+
+<div class="box">
+  <label for="pw">vanecrypt password for <code>mxx-YYL/sol</code></label>
+  <input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <label style="font-weight:400;margin-top:.4rem"><input id="show" type="checkbox"> show</label>
+  <button id="seal" disabled>Seal</button>
+  <span id="status" class="muted"></span>
+</div>
+
+<div class="box" id="outbox" hidden>
+  <label for="out">Sealed code: copy it and paste it into the chat</label>
+  <textarea id="out" readonly></textarea>
+  <button id="copy" class="secondary">Copy</button>
+  <span id="copied" class="muted"></span>
+</div>
+
+<ol class="muted">
+  <li>The password is encrypted <b>in this browser</b> to a one-time key that only the Kiro sandbox holds (ECDH P-256 → HKDF-SHA256 → AES-256-GCM). The page has no network access. The plaintext never leaves this tab.</li>
+  <li>The code you paste only opens in that sandbox. The session checks it against <code>.vanecrypt/keyring.json</code>. It then sets <code>VANECRYPT_PASSWORD</code> only for its own <code>git push</code> processes, and never writes the password to disk or into a repository.</li>
+  <li>When the line is published, the session deletes its key. After that, the code in the chat opens nowhere.</li>
+</ol>
+
+<script>
+"use strict";
+const REQ = { id: "zxfk7mk7", pub: "BKk6s9Vj88bsrSXb3mcZSSZ8jvUfio-hv9gANwvI8dkk0njmsK5hcQUg20wRMa_UlzXyTVuED6Fi7wpLL6dxjiM" };
+const INFO = "vanecrypt-password-seal-v1";
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const b64uDec = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const b64u = (u8) => { let s = ""; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
+
+async function init() {
+  $("rid").textContent = REQ.id;
+  if (!(window.crypto && crypto.subtle)) {
+    $("status").innerHTML = '<span class="err">This browser view has no WebCrypto (crypto.subtle). Download this file and open it directly in Chrome / Edge / Firefox / Safari.</span>';
+    return;
+  }
+  const pub = b64uDec(REQ.pub);
+  $("fpr").textContent = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", pub))).slice(0, 16);
+  $("seal").disabled = false;
+}
+
+async function seal() {
+  const pw = $("pw").value;
+  if (!pw) { $("status").innerHTML = '<span class="err">Enter the password first.</span>'; return; }
+  $("seal").disabled = true; $("status").textContent = "sealing …";
+  try {
+    const server = await crypto.subtle.importKey("raw", b64uDec(REQ.pub), { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const eph = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: server }, eph.privateKey, 256);
+    const hk = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode(REQ.id), info: enc.encode(INFO) },
+                                              hk, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(REQ.id) }, key, enc.encode(pw)));
+    const epub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+    const all = new Uint8Array(epub.length + iv.length + ct.length);
+    all.set(epub, 0); all.set(iv, epub.length); all.set(ct, epub.length + iv.length);
+    $("out").value = "vpw1." + REQ.id + "." + b64u(all);
+    $("outbox").hidden = false;
+    $("pw").value = "";
+    $("status").innerHTML = '<span class="ok">Sealed. The password field is cleared.</span>';
+    $("out").focus(); $("out").select();
+  } catch (e) {
+    $("status").innerHTML = '<span class="err">Could not seal: ' + String(e && e.message || e) + '</span>';
+  } finally {
+    $("seal").disabled = false;
+  }
+}
+
+$("show").addEventListener("change", () => { $("pw").type = $("show").checked ? "text" : "password"; });
+$("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") seal(); });
+$("seal").addEventListener("click", seal);
+$("copy").addEventListener("click", async () => {
+  $("out").select();
+  try { await navigator.clipboard.writeText($("out").value); $("copied").textContent = "copied"; }
+  catch (_) { try { document.execCommand("copy"); $("copied").textContent = "copied"; } catch (__) { $("copied").textContent = "select the text and copy it by hand"; } }
+});
+init();
+</script>
+</body>
+</html>
